@@ -1,0 +1,266 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>Métronome Rameur</title>
+<style>
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background-color: #121212; color: #ffffff;
+    display: flex; flex-direction: column; align-items: center; justify-content: space-between;
+    height: 100vh; margin: 0; padding: 15px; box-sizing: border-box; user-select: none;
+  }
+  .card {
+    background: #1e1e1e; border-radius: 12px; padding: 15px; width: 100%; max-width: 400px;
+    text-align: center; box-shadow: 0 4px 6px rgba(0,0,0,0.3);
+  }
+  .timers { display: flex; justify-content: space-around; margin: 10px 0; }
+  .timer-box { background: #2a2a2a; padding: 10px; border-radius: 8px; width: 45%; }
+  .timer-label { font-size: 0.75rem; color: #aaa; text-transform: uppercase; }
+  .timer-val { font-size: 1.8rem; font-weight: bold; font-variant-numeric: tabular-nums; }
+  .spm-display { font-size: 3.5rem; font-weight: 800; color: #4cd964; margin: 5px 0; }
+  .controls-row { display: flex; justify-content: center; gap: 15px; margin: 10px 0; }
+  button {
+    border: none; border-radius: 8px; padding: 12px 20px; font-size: 1rem; font-weight: bold;
+    cursor: pointer; color: white; transition: opacity 0.2s;
+  }
+  button:active { opacity: 0.7; }
+  .btn-spm { background: #333; font-size: 1.2rem; width: 50px; }
+  .btn-start { background: #28a745; width: 48%; font-size: 1.2rem; padding: 16px; }
+  .btn-stop { background: #dc3545; }
+  .btn-reset { background: #555; width: 48%; font-size: 1.2rem; padding: 16px; }
+  .mode-btn { background: #2a2a2a; border: 1px solid #444; font-size: 0.85rem; padding: 8px 12px; }
+  .mode-btn.active { background: #007aff; border-color: #007aff; }
+  .phase-info { font-size: 1.1rem; font-weight: bold; color: #ffcc00; margin-bottom: 5px; }
+  .pulse { animation: flash 0.15s ease-out; }
+  @keyframes flash { 0% { background-color: #3a3a3a; } 100% { background-color: #1e1e1e; } }
+</style>
+</head>
+<body>
+
+  <div class="card" id="mainCard">
+    <div class="phase-info" id="phaseName">Prêt - Phase 1 (7s)</div>
+    <div class="timers">
+      <div class="timer-box">
+        <div class="timer-label">Décompteur Phase</div>
+        <div class="timer-val" id="countdownDisplay">00:07</div>
+      </div>
+      <div class="timer-box">
+        <div class="timer-label">Chrono Total</div>
+        <div class="timer-val" id="chronoDisplay">00:00</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="timer-label">Cadence (Coups / min)</div>
+    <div class="spm-display"><span id="spmVal">24</span> <span style="font-size:1.2rem">SPM</span></div>
+    <div class="controls-row">
+      <button class="btn-spm" onclick="changeSpm(-1)">-</button>
+      <button class="btn-spm" onclick="changeSpm(1)">+</button>
+    </div>
+    
+    <div class="timer-label" style="margin-top:15px;">Mode Sonore (Ratio 1:2)</div>
+    <div class="controls-row">
+      <button class="mode-btn active" id="mode3" onclick="setMode(3)">Fort + 2 Faibles</button>
+      <button class="mode-btn" id="mode2" onclick="setMode(2)">Attaque + Retour</button>
+      <button class="mode-btn" id="mode1" onclick="setMode(1)">1 Bip (Attaque)</button>
+    </div>
+  </div>
+
+  <div class="card" style="background:transparent; box-shadow:none; padding:0;">
+    <div class="controls-row">
+      <button class="btn-start" id="startBtn" onclick="toggleStart()">DÉPART</button>
+      <button class="btn-reset" onclick="resetApp()">RESET</button>
+    </div>
+  </div>
+
+<script>
+  const PROGRAM = [
+    { name: "Phase 1 : Préparation", duration: 7, spm: 0 },
+    { name: "Phase 2a : Cadence 24", duration: 300, spm: 24 },
+    { name: "Phase 2b : Cadence 26", duration: 300, spm: 26 },
+    { name: "Phase 3a : Cadence 24", duration: 300, spm: 24 },
+    { name: "Phase 3b : Cadence 26", duration: 300, spm: 26 },
+    { name: "Phase 4a : Cadence 24", duration: 300, spm: 24 },
+    { name: "Phase 4b : Cadence 26", duration: 300, spm: 26 },
+    { name: "Phase 4c : Cadence 24", duration: 300, spm: 24 }
+  ];
+
+  let audioCtx = null;
+  let isRunning = false;
+  let currentStep = 0;
+  let stepTimeLeft = PROGRAM[0].duration;
+  let totalSeconds = 0;
+  let currentSpm = 24;
+  let soundMode = 3;
+  
+  let timerInterval = null;
+  let nextNoteTime = 0;
+  let beatCount = 0;
+  let schedulerTimer = null;
+
+  function initAudio() {
+    if (!audioCtx) {
+      audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    }
+    if (audioCtx.state === 'suspended') {
+      audioCtx.resume();
+    }
+  }
+
+  function playTone(freq, duration, vol, time) {
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(freq, time);
+    gain.gain.setValueAtTime(vol, time);
+    gain.gain.exponentialRampToValueAtTime(0.001, time + duration);
+    osc.connect(gain);
+    gain.connect(audioCtx.destination);
+    osc.start(time);
+    osc.stop(time + duration);
+  }
+
+  function scheduleBeat(beatNumber, time) {
+    if (currentSpm <= 0) return;
+
+    if (soundMode === 3) {
+      if (beatNumber % 3 === 0) {
+        playTone(880, 0.12, 0.8, time);
+        triggerVisual();
+      } else {
+        playTone(440, 0.08, 0.25, time);
+      }
+    } else if (soundMode === 2) {
+      if (beatNumber % 2 === 0) {
+        playTone(880, 0.12, 0.8, time);
+        triggerVisual();
+      } else {
+        playTone(440, 0.08, 0.3, time);
+      }
+    } else {
+      playTone(880, 0.12, 0.8, time);
+      triggerVisual();
+    }
+  }
+
+  function triggerVisual() {
+    const card = document.getElementById('mainCard');
+    card.classList.remove('pulse');
+    void card.offsetWidth;
+    card.classList.add('pulse');
+  }
+
+  function scheduler() {
+    if (!isRunning) return;
+
+    // CORRECTION : Si cadence à 0 (Phase 1), on maintient l'horloge à jour sans diviser par zéro
+    if (currentSpm <= 0) {
+      nextNoteTime = audioCtx.currentTime + 0.05;
+      schedulerTimer = setTimeout(scheduler, 50);
+      return;
+    }
+
+    while (nextNoteTime < audioCtx.currentTime + 0.1) {
+      scheduleBeat(beatCount, nextNoteTime);
+      const strokeDuration = 60.0 / currentSpm;
+      const subDiv = (soundMode === 3) ? 3 : (soundMode === 2 ? 2 : 1);
+      nextNoteTime += strokeDuration / subDiv;
+      beatCount++;
+    }
+    schedulerTimer = setTimeout(scheduler, 25);
+  }
+
+  function formatTime(sec) {
+    const m = Math.floor(sec / 60).toString().padStart(2, '0');
+    const s = (sec % 60).toString().padStart(2, '0');
+    return `${m}:${s}`;
+  }
+
+  function updateUI() {
+    document.getElementById('countdownDisplay').textContent = formatTime(stepTimeLeft);
+    document.getElementById('chronoDisplay').textContent = formatTime(totalSeconds);
+    document.getElementById('phaseName').textContent = PROGRAM[currentStep].name;
+    document.getElementById('spmVal').textContent = currentSpm;
+  }
+
+  function toggleStart() {
+    initAudio();
+    const btn = document.getElementById('startBtn');
+    if (isRunning) {
+      isRunning = false;
+      clearInterval(timerInterval);
+      clearTimeout(schedulerTimer);
+      btn.textContent = "REPRENDRE";
+      btn.classList.remove('btn-stop');
+    } else {
+      isRunning = true;
+      btn.textContent = "PAUSE";
+      btn.classList.add('btn-stop');
+      
+      if (totalSeconds === 0 && currentStep === 0) {
+        currentSpm = PROGRAM[0].spm;
+        updateUI();
+      }
+
+      nextNoteTime = audioCtx.currentTime + 0.05;
+      scheduler();
+
+      timerInterval = setInterval(() => {
+        totalSeconds++;
+        stepTimeLeft--;
+
+        if (stepTimeLeft <= 0) {
+          currentStep++;
+          if (currentStep >= PROGRAM.length) {
+            resetApp();
+            document.getElementById('phaseName').textContent = "Séance terminée !";
+            return;
+          }
+          stepTimeLeft = PROGRAM[currentStep].duration;
+          currentSpm = PROGRAM[currentStep].spm;
+          beatCount = 0;
+          // Synchronisation immédiate au démarrage de la nouvelle phase
+          nextNoteTime = audioCtx.currentTime + 0.05;
+          playTone(1046, 0.2, 0.9, audioCtx.currentTime);
+        }
+        updateUI();
+      }, 1000);
+    }
+  }
+
+  function resetApp() {
+    isRunning = false;
+    clearInterval(timerInterval);
+    clearTimeout(schedulerTimer);
+    currentStep = 0;
+    stepTimeLeft = PROGRAM[0].duration;
+    totalSeconds = 0;
+    currentSpm = 24;
+    beatCount = 0;
+    const btn = document.getElementById('startBtn');
+    btn.textContent = "DÉPART";
+    btn.classList.remove('btn-stop');
+    updateUI();
+  }
+
+  function changeSpm(delta) {
+    currentSpm = Math.max(10, Math.min(50, currentSpm + delta));
+    document.getElementById('spmVal').textContent = currentSpm;
+  }
+
+  function setMode(mode) {
+    soundMode = mode;
+    beatCount = 0;
+    document.querySelectorAll('.mode-btn').forEach(b => b.classList.remove('active'));
+    document.getElementById('mode' + mode).classList.add('active');
+  }
+
+  updateUI();
+</script>
+</body>
+</html>
